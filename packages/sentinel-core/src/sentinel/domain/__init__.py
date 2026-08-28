@@ -1,0 +1,1 @@
+"""SENTINEL canonical domain models."""
