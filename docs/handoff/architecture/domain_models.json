@@ -1,0 +1,30 @@
+{
+  "status": "partial_inventory_verify_source",
+  "reported_models": [
+    "Device",
+    "Agent",
+    "Mission",
+    "Task",
+    "Session",
+    "Event",
+    "Memory",
+    "Artifact"
+  ],
+  "validation_library": "Pydantic (historical)",
+  "known_invariants": [
+    "Event envelope schema_version defaults to 1 at Bootstrap 018.",
+    "schema_version is immutable at that baseline.",
+    "Spine rejects other event schema versions.",
+    "Persistence reconstructs schema_version.",
+    "Database schema version is distinct."
+  ],
+  "unknown": [
+    "Exact fields/types/defaults",
+    "Enums/literals",
+    "Inheritance",
+    "Validators/invariants",
+    "Serialization aliases",
+    "Relationships and SQL DDL"
+  ],
+  "instruction": "Export authoritative model definitions from local source/tests. This is not a complete schema."
+}

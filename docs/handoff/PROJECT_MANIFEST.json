@@ -1,0 +1,42 @@
+{
+  "project": {
+    "name": "SENTINEL-OS",
+    "repository": "https://github.com/Pakeshiel/SENTINEL-OS",
+    "knowledge_base_version": "0.1.0-initial",
+    "created": "2026-12-25",
+    "completeness": "partial_pending_local_reconciliation"
+  },
+  "historical": {
+    "branch": "feature/bootstrap-002-event-spine",
+    "head": "2007583",
+    "milestone": "Bootstrap 017"
+  },
+  "environment": {
+    "platform": "Android Termux",
+    "architecture": "aarch64",
+    "python": "3.14",
+    "path": "/data/data/com.termux/files/home/SENTINEL-OS",
+    "core_version": "0.1.0a0",
+    "cli_version": "0.1.0-alpha",
+    "storage": "SQLite",
+    "node": "ONLINE",
+    "env_prefix": "SENTINEL_"
+  },
+  "packages": [
+    "sentinel-core",
+    "sentinel-event-schema",
+    "sentinel-shared-types"
+  ],
+  "remote_reconciliation": {
+    "branch_found": false,
+    "public_main_layout_matches_historical_multi_package": false,
+    "warning": "Inspect local checkout; do not merge histories by assumption."
+  },
+  "evidence_labels": [
+    "confirmed",
+    "historical",
+    "planned",
+    "unverified",
+    "unknown"
+  ]
+}

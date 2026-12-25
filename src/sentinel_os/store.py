@@ -19,6 +19,19 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+# Event envelope schema version. Per Bootstrap 018 historical contract,
+# this is fixed at 1 and the spine rejects other versions. Persistence
+# reconstructs this value on every event written.
+SCHEMA_VERSION = 1
+
+
+class PersistedEventIntegrityError(Exception):
+    """Raised when a persisted event fails integrity or admission checks.
+
+    Historical exception added at Bootstrap 015 for persisted event
+    integrity failures.
+    """
+
 
 class LocalStore:
     """Thread-safe local filesystem store for agent state and memory."""
@@ -57,7 +70,10 @@ class LocalStore:
     # ------------------------------------------------------------------
     def append_run_event(self, run_id: str, event: Dict[str, Any]) -> None:
         path = self.runs_dir / f"{run_id}.jsonl"
-        line = json.dumps(event, sort_keys=True)
+        # Inject canonical schema_version per Bootstrap 018 contract.
+        envelope = dict(event)
+        envelope["schema_version"] = SCHEMA_VERSION
+        line = json.dumps(envelope, sort_keys=True)
         with self._lock:
             with path.open("a") as f:
                 f.write(line + "\n")
@@ -71,8 +87,29 @@ class LocalStore:
             for line in path.read_text().splitlines():
                 line = line.strip()
                 if line:
-                    events.append(json.loads(line))
+                    envelope = json.loads(line)
+                    # Reconstruct and validate per _row_to_envelope contract.
+                    self._validate_envelope(envelope)
+                    events.append(envelope)
             return events
+
+    def _validate_envelope(self, envelope: Dict[str, Any]) -> None:
+        """Reconstruct and validate a persisted event envelope.
+
+        Per Bootstrap 018 contract: schema_version defaults to 1,
+        is immutable, and the spine rejects other versions. Persistence
+        reconstructs this value.
+        """
+        version = envelope.get("schema_version")
+        if version is None:
+            raise PersistedEventIntegrityError(
+                "Missing schema_version in persisted event envelope"
+            )
+        if version != SCHEMA_VERSION:
+            raise PersistedEventIntegrityError(
+                f"Rejected event schema_version {version}; "
+                f"expected {SCHEMA_VERSION}"
+            )
 
     def list_runs(self) -> List[str]:
         with self._lock:

@@ -1,0 +1,23 @@
+historical:
+  host: Android via Termux
+  architecture: aarch64
+  python: '3.14'
+  repository_path: /data/data/com.termux/files/home/SENTINEL-OS
+  core_version: 0.1.0a0
+  cli_version: 0.1.0-alpha
+  storage: SQLite
+  node: ONLINE in historical doctor output
+  libraries:
+  - pydantic
+  - pydantic-settings
+  - typer
+  env_prefix: SENTINEL_
+  data_dir: ~/.sentinel
+verify:
+- Current host/shell
+- Python interpreter and venv
+- Installed package versions
+- Editable install
+- CLI entry points
+- Doctor output
+- SQLite path/schema

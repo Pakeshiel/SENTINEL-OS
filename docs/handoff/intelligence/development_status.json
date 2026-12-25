@@ -1,0 +1,32 @@
+{
+  "status_as_of": "2026-12-25",
+  "overall": "partial historical reconstruction; local checkout reconciliation required",
+  "last_confirmed_historical_state": {
+    "date": "2026-11-01",
+    "bootstrap": 17,
+    "branch": "feature/bootstrap-002-event-spine",
+    "head": "2007583",
+    "architecture_tests": "17 passed",
+    "full_suite": "101 passed",
+    "diff_check": "clean"
+  },
+  "later_baseline": {
+    "bootstrap": 18,
+    "event_schema_version": 1,
+    "immutable": true,
+    "spine_rejects_other_versions": true,
+    "persistence_reconstructs_version": true,
+    "database_schema_version_separate": true,
+    "implementation_authorized_at_that_time": false
+  },
+  "current_local_branch": "unknown",
+  "current_local_head": "unknown",
+  "current_dirty_state": "unknown",
+  "current_full_test_result": "unknown",
+  "next_action": "Inspect local Git checkout and reconcile against historical record.",
+  "preservation_constraints": [
+    "Do not clean malformed/untracked artifacts.",
+    "Do not stage broadly.",
+    "Inspect status and HEAD before edits."
+  ]
+}

@@ -1,0 +1,20 @@
+status: historical_partial_verify_local
+packages:
+  sentinel-core:
+    path: packages/sentinel-core
+    responsibility: Core domain models, event storage/spine, core behavior; exact
+      boundaries need source inspection.
+  sentinel-event-schema:
+    path: packages/sentinel-event-schema
+    responsibility: Event schema package; exported types/validation unknown here.
+  sentinel-shared-types:
+    path: packages/shared-types (historical path; verify)
+    responsibility: Shared types; Bootstrap 016 reported constructor implementations
+      only.
+known_tests:
+- packages/sentinel-core/tests/test_core_models.py
+- packages/sentinel-core/tests/test_architecture.py
+rules:
+- Preserve package boundaries.
+- Architecture tests are executable constraints.
+- Do not bypass package contracts.

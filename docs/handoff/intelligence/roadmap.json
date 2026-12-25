@@ -1,0 +1,24 @@
+{
+  "historically_reported_implemented": [
+    "sentinel-core",
+    "sentinel-event-schema",
+    "sentinel-shared-types",
+    "SQLite storage",
+    "event spine and persisted event integrity checks",
+    "package-boundary architecture tests"
+  ],
+  "public_readme_planned_not_reconciled": [
+    "Multi-agent orchestration and messaging",
+    "TUI dashboard for monitoring/governance approvals",
+    "Community plugin system"
+  ],
+  "next": [
+    "Reconcile local branch/HEAD",
+    "Capture repository tree/package metadata",
+    "Export exact Pydantic schemas",
+    "Extract event-spine invariants",
+    "Record current test baseline",
+    "Derive SQL schema from source",
+    "Recover Bootstrap 018+ decisions"
+  ]
+}

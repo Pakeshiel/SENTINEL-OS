@@ -1,0 +1,17 @@
+historical_baselines:
+- milestone: Bootstrap 015
+  focused: 18 passed, 45 deselected
+  full: 81 passed
+- milestone: Bootstrap 016
+  full: 84 passed
+- milestone: Bootstrap 017
+  architecture: 17 passed
+  full: 101 passed
+  diff_check: clean
+current_baseline: unknown
+protocol:
+- Record branch, HEAD, status.
+- Run targeted tests first.
+- Run full suite after targeted tests.
+- Run git diff --check.
+- Report exact pass/fail/deselected counts.

@@ -1,0 +1,13 @@
+[project]
+name = "sentinel-event-schema"
+version = "0.1.0a0"
+description = "Event spine / envelope schema for SENTINEL-OS"
+requires-python = ">=3.10"
+dependencies = [
+    "pydantic>=2.0",
+    "sentinel-shared-types==0.1.0a0",
+]
+
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"

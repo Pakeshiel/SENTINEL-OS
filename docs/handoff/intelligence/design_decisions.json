@@ -1,0 +1,36 @@
+[
+  {
+    "id": "DEC-001",
+    "topic": "Local-first",
+    "decision": "State, memory, logs local by default.",
+    "status": "confirmed_project_principle",
+    "evidence": "Public README inspected."
+  },
+  {
+    "id": "DEC-002",
+    "topic": "Human governance",
+    "decision": "High-risk actions require explicit approval and durable decisions.",
+    "status": "confirmed_project_principle",
+    "evidence": "Public README inspected."
+  },
+  {
+    "id": "DEC-003",
+    "topic": "Event envelope version",
+    "decision": "At Bootstrap 018 schema_version fixed at 1; spine rejects other values.",
+    "status": "historical_user_confirmed",
+    "change_control": "Do not alter without explicit approval."
+  },
+  {
+    "id": "DEC-004",
+    "topic": "Version separation",
+    "decision": "Database schema version differs from event schema_version.",
+    "status": "historical_user_confirmed"
+  },
+  {
+    "id": "DEC-005",
+    "topic": "Package boundaries",
+    "decision": "Automated architecture tests enforce package boundaries.",
+    "status": "historical_implementation",
+    "evidence": "Bootstrap 017: 17 architecture tests passed."
+  }
+]

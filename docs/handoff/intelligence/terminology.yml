@@ -1,0 +1,14 @@
+SENTINEL-OS: Local-first, human-governed AI operating system for persistent agentic
+  work.
+event_envelope: Versioned event representation admitted to and reconstructed from
+  the event spine.
+event_spine: Core event persistence/admission mechanism.
+PersistedEventIntegrityError: Historical exception added for persisted event integrity
+  failures.
+_row_to_envelope: Historical reconstruction function validating persisted event invariants.
+schema_version: Event envelope schema version; fixed at 1 at Bootstrap 018.
+database_schema_version: Separate database/migration version.
+SENTINEL_: Historical configuration/environment variable prefix.
+~/.sentinel: Historical Termux data directory; reconcile with current source.
+~/.sentinel-os: Data directory in public main README; may differ from local multi-package
+  checkout.

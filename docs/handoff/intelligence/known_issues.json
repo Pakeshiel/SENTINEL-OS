@@ -1,0 +1,34 @@
+[
+  {
+    "id": "HANDOFF-001",
+    "title": "Local development state differs from visible remote refs",
+    "severity": "high",
+    "status": "open",
+    "details": "Historical context has feature/bootstrap-002-event-spine at 2007583; connected remote did not expose branch. Public main README describes a different-looking layout.",
+    "action": "Inspect local remotes/branches/HEAD; determine whether work is unpushed, renamed, or remote stale."
+  },
+  {
+    "id": "HANDOFF-002",
+    "title": "Current working tree/test baseline unknown",
+    "severity": "high",
+    "status": "open",
+    "details": "Latest conversation excerpt ends during test_core_models.py inspection around line 509.",
+    "action": "Run git status/log and project tests before edits."
+  },
+  {
+    "id": "HANDOFF-003",
+    "title": "Full event schema and SQL DDL not exported",
+    "severity": "medium",
+    "status": "open",
+    "details": "Only schema_version and selected integrity constraints available.",
+    "action": "Derive from source, migrations, tests."
+  },
+  {
+    "id": "HANDOFF-004",
+    "title": "Untracked artifacts must be preserved",
+    "severity": "high",
+    "status": "open",
+    "details": "User explicitly required malformed/untracked artifacts remain untouched.",
+    "action": "Inventory, do not delete/rename/normalize/stage without approval."
+  }
+]

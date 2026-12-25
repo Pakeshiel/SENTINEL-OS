@@ -1,0 +1,19 @@
+[project]
+name = "sentinel-core"
+version = "0.1.0a0"
+description = "Core CLI and orchestration for SENTINEL-OS"
+requires-python = ">=3.8"
+dependencies = [
+    "pydantic>=2.0",
+    "click>=8.0",
+    "pyyaml>=6.0",
+    "sentinel-shared-types==0.1.0a0",
+    "sentinel-event-schema==0.1.0a0",
+]
+
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]

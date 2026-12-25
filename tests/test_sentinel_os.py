@@ -13,7 +13,7 @@ from sentinel_os.agent import Agent, AgentConfig, AgentEvent, AgentRun
 from sentinel_os.config import Config, GovernanceConfig, ToolPermission
 from sentinel_os.governance import ActionRequest, Decision, DecisionRecord, GovernanceLayer
 from sentinel_os.models import OpenAIModel, AnthropicModel, LocalModel, make_model
-from sentinel_os.store import LocalStore
+from sentinel_os.store import LocalStore, PersistedEventIntegrityError, SCHEMA_VERSION
 from sentinel_os.tools import Tool, ToolRegistry, default_tools
 
 
@@ -344,3 +344,79 @@ def test_config_add_remove_agent():
         assert config.remove_agent("alice") is True
         assert config.get_agent("alice") is None
         assert config.remove_agent("alice") is False
+
+
+# ---------- Store event schema enforcement (Bootstrap 015/018 patterns) ----------
+
+def test_store_injects_schema_version(tmp_store):
+    run_id = LocalStore.new_id()
+    tmp_store.append_run_event(run_id, {"type": "test", "payload": {"a": 1}})
+    events = tmp_store.read_run_events(run_id)
+    assert len(events) == 1
+    assert events[0]["schema_version"] == 1
+
+
+def test_store_rejects_bad_schema_version(tmp_store):
+    run_id = LocalStore.new_id()
+    # Manually write a bad envelope to the JSONL file.
+    path = tmp_store.runs_dir / f"{run_id}.jsonl"
+    with path.open("w") as f:
+        f.write(
+            json.dumps({"type": "test", "schema_version": 99}) + "\n"
+        )
+    with pytest.raises(PersistedEventIntegrityError):
+        tmp_store.read_run_events(run_id)
+
+
+def test_store_rejects_missing_schema_version(tmp_store):
+    run_id = LocalStore.new_id()
+    path = tmp_store.runs_dir / f"{run_id}.jsonl"
+    with path.open("w") as f:
+        f.write(json.dumps({"type": "test"}) + "\n")
+    with pytest.raises(PersistedEventIntegrityError):
+        tmp_store.read_run_events(run_id)
+
+
+def test_persisted_event_integrity_error_is_exception():
+    assert issubclass(PersistedEventIntegrityError, Exception)
+
+
+# ---------- Architecture tests (Bootstrap 017 pattern) ----------
+
+def test_agent_module_exports_expected_symbols():
+    from sentinel_os.agent import Agent, AgentConfig, AgentEvent, AgentRun
+
+    assert Agent is not None
+    assert AgentConfig is not None
+    assert AgentEvent is not None
+    assert AgentRun is not None
+
+
+def test_store_module_exports_expected_symbols():
+    from sentinel_os.store import LocalStore, SCHEMA_VERSION
+
+    assert LocalStore is not None
+    assert SCHEMA_VERSION == 1
+
+
+def test_governance_module_exports_decision():
+    from sentinel_os.governance import Decision
+
+    assert Decision.APPROVED.value == "approved"
+    assert Decision.DENIED.value == "denied"
+    assert Decision.PENDING.value == "pending"
+
+
+def test_models_module_exports_model_callbacks():
+    from sentinel_os.models import OpenAIModel, AnthropicModel, LocalModel
+
+    assert OpenAIModel is not None
+    assert AnthropicModel is not None
+    assert LocalModel is not None
+
+
+def test_tools_module_exports_default_registry():
+    from sentinel_os.tools import default_tools
+
+    assert default_tools is not None
+    assert default_tools.get("file_write") is not None
