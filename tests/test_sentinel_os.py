@@ -11,6 +11,7 @@ from sentinel_os.agent import Agent, AgentConfig
 from sentinel_os.config import Config, GovernanceConfig, ToolPermission
 from sentinel_os.governance import ActionRequest, Decision, DecisionRecord, GovernanceLayer
 from sentinel_os.store import LocalStore
+from sentinel_os.tools import default_tools
 
 
 @pytest.fixture
@@ -111,7 +112,7 @@ def test_agent_call_tool_denied_without_callback(tmp_store):
         GovernanceConfig(require_approval_for=["file_write"], auto_approve_low_risk=True),
         tmp_store,
     )
-    agent = Agent(cfg, tmp_store, gov)
+    agent = Agent(cfg, tmp_store, gov, tools=default_tools)
 
     with pytest.raises(PermissionError):
         agent.call_tool("file_write", "/tmp/secret", reason="test")
@@ -120,15 +121,16 @@ def test_agent_call_tool_denied_without_callback(tmp_store):
 def test_agent_run_lifecycle(tmp_store):
     cfg = AgentConfig(name="alice", model="gpt-4")
     gov = GovernanceLayer(GovernanceConfig(), tmp_store)
-    agent = Agent(cfg, tmp_store, gov)
+    agent = Agent(cfg, tmp_store, gov, tools=default_tools)
 
-    run = agent.start_run()
-    assert run.status == "running"
-    assert run.agent_name == "alice"
+    def fake_model(messages):
+        return "Done."
 
-    agent.end_run(run, status="completed")
+    agent.model_callback = fake_model
+
+    run = agent.run(prompt="say hello")
     assert run.status == "completed"
-    assert run.ended_at is not None
+    assert run.agent_name == "alice"
 
     events = tmp_store.read_run_events(run.run_id)
     assert any(e["type"] == "run_started" for e in events)
@@ -156,3 +158,73 @@ def test_config_add_remove_agent():
         assert config.remove_agent("alice") is True
         assert config.get_agent("alice") is None
         assert config.remove_agent("alice") is False
+
+
+def test_tool_registry_default_tools():
+    registry = default_tools
+    assert registry.get("memory_read") is not None
+    assert registry.get("memory_write") is not None
+    assert registry.get("file_read") is not None
+    assert registry.get("file_write") is not None
+    assert registry.get("command_exec") is not None
+    assert registry.get("network_request") is not None
+    # memory_read does not require approval
+    assert registry.get("memory_read").requires_approval is False
+    # file_write requires approval
+    assert registry.get("file_write").requires_approval is True
+
+
+def test_agent_loop_with_tool_use(tmp_store):
+    """End-to-end agent loop: model requests a tool, governance approves, executor runs."""
+    cfg = AgentConfig(name="alice", model="gpt-4")
+    gov = GovernanceLayer(GovernanceConfig(auto_approve_low_risk=True), tmp_store)
+
+    # Auto-approve all governance requests for this test
+    def auto_approve(request):
+        return Decision.APPROVED
+
+    gov.on_pending = auto_approve
+
+    agent = Agent(cfg, tmp_store, gov, tools=default_tools)
+
+    # Model asks to write a file, then stops
+    call_count = {"n": 0}
+
+    def model_with_tool(messages):
+        call_count["n"] += 1
+        if call_count["n"] == 1:
+            return "I'll save that for you.\nTOOL: file_write:/tmp/sentinel_note.txt:hello from sentinel"
+        return "All done."
+
+    agent.model_callback = model_with_tool
+
+    run = agent.run(prompt="remember this note")
+    assert run.status == "completed"
+
+    # File was written
+    assert Path("/tmp/sentinel_note.txt").read_text() == "hello from sentinel"
+
+    # Events include tool_call and tool_result
+    events = tmp_store.read_run_events(run.run_id)
+    types = [e["type"] for e in events]
+    assert "tool_call" in types
+    assert "tool_result" in types
+
+
+def test_make_model_factory():
+    from sentinel_os.models import make_model, OpenAIModel, AnthropicModel, LocalModel
+
+    m = make_model("openai", model="gpt-4", api_key="sk-test")
+    assert isinstance(m, OpenAIModel)
+
+    m = make_model("anthropic", model="claude-3", api_key="sk-test")
+    assert isinstance(m, AnthropicModel)
+
+    m = make_model("local", model="llama3")
+    assert isinstance(m, LocalModel)
+
+    try:
+        make_model("unknown")
+        assert False, "Should have raised ValueError"
+    except ValueError:
+        pass

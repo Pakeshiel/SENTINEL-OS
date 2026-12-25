@@ -24,6 +24,7 @@ from typing import Any, Callable, Dict, List, Optional
 from .config import AgentConfig, Config
 from .governance import ActionRequest, Decision, DecisionRecord, GovernanceLayer
 from .store import LocalStore
+from .tools import Tool, ToolRegistry
 
 
 @dataclass
@@ -72,11 +73,13 @@ class Agent:
         store: LocalStore,
         governance: GovernanceLayer,
         model_callback: Optional[Callable[[List[Dict]], str]] = None,
+        tools: Optional[ToolRegistry] = None,
     ):
         self.config = config
         self.store = store
         self.governance = governance
         self.model_callback = model_callback  # calls the LLM; returns text
+        self.tools = tools if tools is not None else ToolRegistry()
         self.state: Dict[str, Any] = {}
         self.memory: Dict[str, Any] = {}
         self._load_state()
@@ -132,6 +135,14 @@ class Agent:
             executor: optional callable that actually performs the action
         """
 
+        tool = self.tools.get(tool_name)
+        if tool is None:
+            raise KeyError(f"Tool '{tool_name}' is not registered.")
+
+        # Use the tool's own executor if none provided
+        if executor is None:
+            executor = tool.executor
+
         request = ActionRequest(
             action_type=tool_name,
             target=target,
@@ -172,17 +183,184 @@ class Agent:
         return None
 
     # ------------------------------------------------------------------
-    # Run lifecycle
+    # Agent loop: complete -> parse tool calls -> execute -> repeat
     # ------------------------------------------------------------------
-    def start_run(self) -> AgentRun:
+    def run(self, prompt: str, max_iterations: Optional[int] = None) -> AgentRun:
+        """Execute the agent for one session.
+
+        The agent:
+        1. Starts a run (persisted as an event stream)
+        2. Builds messages from system prompt + tools + user prompt
+        3. Calls the model
+        4. Parses any `TOOL:` calls from the response
+        5. Executes governed tools, appends results, and loops
+        6. Returns the final run record
+
+        Tool call protocol: the model emits lines like
+            TOOL: tool_name:target
+        e.g.
+            TOOL: file_write:/tmp/note.txt:hello world
+        The agent executes each, records the result, and continues.
+        """
+
+        if self.model_callback is None:
+            raise RuntimeError(
+                f"Agent '{self.config.name}' has no model_callback configured. "
+                "Set agent.model_callback to a function that calls your LLM."
+            )
+
+        max_iterations = max_iterations or self.config.max_iterations
+
         run = AgentRun(
             run_id=uuid.uuid4().hex,
             agent_name=self.config.name,
             started_at=datetime.now(timezone.utc).isoformat(),
         )
-        self.store.append_run_event(run.run_id, {"type": "run_started", "agent": self.config.name})
+        self.store.append_run_event(
+            run.run_id, {"type": "run_started", "agent": self.config.name, "prompt": prompt}
+        )
+
+        # Build system prompt with tool descriptions
+        tool_desc = self.tools.descriptions()
+        system_prompt = self.config.system_prompt
+        if tool_desc:
+            system_prompt += (
+                "\n\nYou have access to the following tools. To use one, "
+                "emit a line exactly in this format:\n"
+                "TOOL: <tool_name>:<target>\n\n"
+                f"{tool_desc}\n"
+            )
+
+        messages: List[Dict] = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+
+        final_response = ""
+
+        for iteration in range(max_iterations):
+            self.store.append_run_event(
+                run.run_id,
+                {"type": "iteration", "iteration": iteration, "messages": messages},
+            )
+
+            response = self.model_callback(messages)
+            final_response = response
+
+            # Parse TOOL: calls from the response
+            tool_calls = self._parse_tool_calls(response)
+
+            if not tool_calls:
+                # No more tool calls; agent is done
+                messages.append({"role": "assistant", "content": response})
+                self.store.append_run_event(
+                    run.run_id,
+                    {"type": "assistant_response", "content": response},
+                )
+                break
+
+            # Execute each tool call
+            for tool_name, target in tool_calls:
+                self.store.append_run_event(
+                    run.run_id,
+                    {
+                        "type": "tool_call",
+                        "tool": tool_name,
+                        "target": target,
+                        "iteration": iteration,
+                    },
+                )
+
+                try:
+                    # Build reason from context
+                    reason = f"Iteration {iteration}: agent requested {tool_name} on {target}"
+                    result = self.call_tool(tool_name, target, reason=reason)
+
+                    # Special handling for memory tools
+                    if tool_name == "memory_write" and isinstance(result, dict):
+                        self.remember(result["key"], result["value"])
+                        result_str = f"Remembered {result['key']}={result['value']}"
+                    elif tool_name == "memory_read":
+                        value = self.recall(target)
+                        result_str = f"{target}={value}"
+                    else:
+                        result_str = str(result)
+
+                    self.store.append_run_event(
+                        run.run_id,
+                        {
+                            "type": "tool_result",
+                            "tool": tool_name,
+                            "target": target,
+                            "result": result_str,
+                        },
+                    )
+                    messages.append(
+                        {
+                            "role": "assistant",
+                            "content": f"Tool result for {tool_name} on {target}: {result_str}",
+                        }
+                    )
+
+                except PermissionError as e:
+                    # Governance denied or pending without callback
+                    self.store.append_run_event(
+                        run.run_id,
+                        {
+                            "type": "tool_denied",
+                            "tool": tool_name,
+                            "target": target,
+                            "reason": str(e),
+                        },
+                    )
+                    messages.append(
+                        {
+                            "role": "assistant",
+                            "content": f"Tool {tool_name} on {target} was denied: {e}",
+                        }
+                    )
+                    break
+
+                except Exception as e:
+                    self.store.append_run_event(
+                        run.run_id,
+                        {
+                            "type": "tool_error",
+                            "tool": tool_name,
+                            "target": target,
+                            "error": str(e),
+                        },
+                    )
+                    messages.append(
+                        {
+                            "role": "assistant",
+                            "content": f"Tool {tool_name} on {target} errored: {e}",
+                        }
+                    )
+                    break
+
+        self.end_run(run, status="completed")
         return run
 
+    def _parse_tool_calls(self, response: str) -> List[tuple]:
+        """Parse TOOL: lines from a model response.
+
+        Returns a list of (tool_name, target) tuples.
+        """
+        tool_calls = []
+        for line in response.splitlines():
+            line = line.strip()
+            if line.startswith("TOOL:"):
+                payload = line[len("TOOL:"):].strip()
+                # Split on first colon: tool_name:target
+                if ":" in payload:
+                    tool_name, _, target = payload.partition(":")
+                    tool_calls.append((tool_name.strip(), target.strip()))
+        return tool_calls
+
+    # ------------------------------------------------------------------
+    # Run lifecycle
+    # ------------------------------------------------------------------
     def end_run(self, run: AgentRun, status: str = "completed") -> None:
         run.ended_at = datetime.now(timezone.utc).isoformat()
         run.status = status

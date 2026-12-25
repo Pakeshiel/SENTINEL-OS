@@ -3,13 +3,13 @@ name = "sentinel-os"
 version = "0.1.0"
 description = "Local-first, human-governed AI operating system for persistent agentic work"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.8"
 authors = [{ name = "Khesh", email = "pakeshi.el@gmail.com" }]
 license = { text = "MIT" }
 
 [project.dependencies]
 pyyaml = ">=6.0"
-pydantic = ">=2.0"
+pydantic = ">=1.10,<3"
 click = ">=8.0"
 
 [project.scripts]

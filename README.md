@@ -11,15 +11,15 @@ SENTINEL-OS is a platform for building AI agents that:
 - **Are human-governed** — high-risk actions (file writes, network requests, command execution) require your explicit approval before an agent can perform them. Every decision is recorded durably for audit.
 - **Are composable** — agents have configurable tools, models, system prompts, and long-term memory.
 
-## Project status
+## Features
 
-Early development. Core scaffolding is in place:
-
-- `Config` — local configuration (pyproject.toml + `~/.sentinel-os/config.yaml`)
-- `LocalStore` — persistent, thread-safe JSON/JSONL filesystem store for agent state, run logs, and memory
-- `Agent` — persistent agent with memory (remember/recall), governed tool calls, and run lifecycle
-- `GovernanceLayer` — human-in-the-loop approval with durable decision records
-- CLI — `sentinel-os agent create/list/run`, `sentinel-os store list/memory`, `sentinel-os governance decisions`
+- **`Config`** — local configuration (pyproject.toml + `~/.sentinel-os/config.yaml`)
+- **`LocalStore`** — persistent, thread-safe JSON/JSONL filesystem store for agent state, run logs, and memory
+- **`Agent`** — persistent agent with memory (remember/recall), governed tool calls, and an agent loop that calls a model, parses `TOOL:` calls, executes them, and iterates
+- **`GovernanceLayer`** — human-in-the-loop approval with durable decision records
+- **`models`** — pluggable LLM callbacks: OpenAI, Anthropic, and local (Ollama-compatible)
+- **`tools`** — built-in tools with executors: memory_read/write, file_read/write, command_exec, network_request
+- **CLI** — `sentinel-os agent create/list/run`, `store list/memory`, `governance decisions`
 
 ## Installation
 
@@ -33,13 +33,16 @@ This installs the `sentinel-os` CLI command.
 
 ```bash
 # Create a persistent agent
-sentinel-os agent create researcher --model gpt-4
+sentinel-os agent create researcher --model gpt-4 --provider openai --api-key sk-...
 
 # List your agents
 sentinel-os agent list
 
 # Run an agent (governance prompts you for approval of high-risk actions)
-sentinel-os agent run researcher --prompt "Summarize the latest papers on local LLMs"
+sentinel-os agent run researcher --prompt "Read /tmp/notes.txt and summarize it"
+
+# Run interactively
+sentinel-os agent run researcher --interactive
 
 # Inspect the local store
 sentinel-os store list
@@ -52,7 +55,7 @@ sentinel-os governance decisions
 ## Programmatic usage
 
 ```python
-from sentinel_os import Config, LocalStore, GovernanceLayer, Agent, AgentConfig
+from sentinel_os import Config, LocalStore, GovernanceLayer, Agent, AgentConfig, make_model, default_tools
 
 config = Config()
 store = LocalStore(config.store_dir)
@@ -64,28 +67,38 @@ def on_approval(request):
     return input().strip().lower() == "y"
 governance.on_pending = on_approval
 
-# Create an agent
+# Wire up a real model
+model = make_model("openai", model="gpt-4", api_key="sk-...")
+
+# Create an agent with tools
 agent_cfg = AgentConfig(name="researcher", model="gpt-4")
-agent = Agent(agent_cfg, store, governance)
+agent = Agent(agent_cfg, store, governance, model_callback=model.complete, tools=default_tools)
 
-# Persistent memory
-agent.remember("topic", "local-first AI")
-print(agent.recall("topic"))  # -> "local-first AI"
-
-# Governed tool call
-result = agent.call_tool("file_write", "/tmp/note.txt", reason="save findings")
-
-# Run lifecycle
-run = agent.start_run()
-# ... do work ...
-agent.end_run(run, status="completed")
+# Run the agent loop (calls model, executes tools, iterates)
+run = agent.run("Read /tmp/notes.txt and write a summary to /tmp/summary.txt")
+print(f"Run {run.run_id} completed with {len(run.events)} events")
 ```
+
+## Tool protocol
+
+Agents emit tool calls in their model responses using this format:
+
+```
+TOOL: <tool_name>:<target>
+```
+
+Example:
+```
+TOOL: file_write:/tmp/summary.txt:This is the summary content.
+```
+
+Available tools: `memory_read`, `memory_write`, `file_read`, `file_write`, `command_exec`, `network_request`.
 
 ## Roadmap
 
 - [x] Core scaffolding (config, store, agent, governance, CLI)
-- [ ] Real LLM model callbacks (OpenAI, Anthropic, local models)
-- [ ] Built-in tools (file system, shell, web fetch) with executors
+- [x] Real LLM model callbacks (OpenAI, Anthropic, local models)
+- [x] Built-in tools (file system, shell, web fetch) with executors
 - [ ] Multi-agent orchestration and messaging
 - [ ] TUI dashboard for agent monitoring and governance approvals
 - [ ] Plugin system for community tools

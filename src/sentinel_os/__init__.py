@@ -6,5 +6,22 @@ from .config import Config
 from .store import LocalStore
 from .agent import Agent, AgentRun
 from .governance import GovernanceLayer
+from .models import ModelCallback, OpenAIModel, AnthropicModel, LocalModel, make_model
+from .tools import Tool, ToolRegistry, default_tools, default_registry
 
-__all__ = ["Config", "LocalStore", "Agent", "AgentRun", "GovernanceLayer"]
+__all__ = [
+    "Config",
+    "LocalStore",
+    "Agent",
+    "AgentRun",
+    "GovernanceLayer",
+    "ModelCallback",
+    "OpenAIModel",
+    "AnthropicModel",
+    "LocalModel",
+    "make_model",
+    "Tool",
+    "ToolRegistry",
+    "default_tools",
+    "default_registry",
+]

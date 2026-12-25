@@ -1,9 +1,9 @@
 """Command-line interface for SENTINEL-OS.
 
 Usage:
-    sentinel-os agent create <name>
+    sentinel-os agent create <name> [--model <model>] [--provider <provider>] [--system-prompt <prompt>]
     sentinel-os agent list
-    sentinel-os agent run <name>
+    sentinel-os agent run <name> [--prompt <prompt>] [--interactive]
     sentinel-os store list
     sentinel-os store memory <key>
     sentinel-os governance decisions [--agent <name>]
@@ -19,7 +19,9 @@ import click
 from .agent import Agent, AgentConfig
 from .config import Config, GovernanceConfig, ToolPermission
 from .governance import Decision, GovernanceLayer
+from .models import make_model
 from .store import LocalStore
+from .tools import default_tools
 
 
 def _build_runtime(config: Config):
@@ -42,9 +44,21 @@ def agent() -> None:
 @agent.command("create")
 @click.argument("name")
 @click.option("--model", default="gpt-4", help="LLM model to use")
+@click.option(
+    "--provider",
+    default="openai",
+    help="Model provider: openai, anthropic, or local",
+)
 @click.option("--system-prompt", default="", help="System prompt for the agent")
-def agent_create(name: str, model: str, system_prompt: str) -> None:
-    """Create a new persistent agent."""
+@click.option("--api-key", default=None, help="API key for the model provider")
+def agent_create(
+    name: str,
+    model: str,
+    provider: str,
+    system_prompt: str,
+    api_key: Optional[str],
+) -> None:
+    """Create a new persistent agent with a model backend."""
     config = Config()
     agent_cfg = AgentConfig(
         name=name,
@@ -59,7 +73,7 @@ def agent_create(name: str, model: str, system_prompt: str) -> None:
         ],
     )
     config.add_agent(agent_cfg)
-    click.echo(f"Created agent '{name}' (model={model})")
+    click.echo(f"Created agent '{name}' (provider={provider}, model={model})")
 
 
 @agent.command("list")
@@ -77,8 +91,21 @@ def agent_list() -> None:
 @agent.command("run")
 @click.argument("name")
 @click.option("--prompt", default="", help="Initial prompt to send to the agent")
-def agent_run(name: str, prompt: str) -> None:
-    """Run an agent for one session."""
+@click.option("--interactive", is_flag=True, help="Run in interactive mode")
+@click.option(
+    "--provider",
+    default="openai",
+    help="Model provider: openai, anthropic, or local",
+)
+@click.option("--api-key", default=None, help="API key for the model provider")
+def agent_run(
+    name: str,
+    prompt: str,
+    interactive: bool,
+    provider: str,
+    api_key: Optional[str],
+) -> None:
+    """Run an agent for one session with tool use and governance."""
     config = Config()
     agent_cfg = config.get_agent(name)
     if agent_cfg is None:
@@ -97,8 +124,17 @@ def agent_run(name: str, prompt: str) -> None:
 
     governance.on_pending = human_approval
 
+    # Build the model callback
+    try:
+        model = make_model(provider, model=agent_cfg.model, api_key=api_key)
+    except RuntimeError as e:
+        click.echo(f"[ERROR] {e}")
+        click.echo("Falling back to placeholder model responses.")
+        model = None
+
     def model_callback(messages):
-        # Placeholder: replace with a real LLM call (OpenAI, Anthropic, local, etc.)
+        if model is not None:
+            return model.complete(messages)
         return f"[placeholder model response] I received: {messages[-1].get('content', '')[:80]}..."
 
     agent = Agent(
@@ -106,17 +142,30 @@ def agent_run(name: str, prompt: str) -> None:
         store=store,
         governance=governance,
         model_callback=model_callback,
+        tools=default_tools,
     )
 
-    run = agent.start_run()
-    click.echo(f"Started run {run.run_id} for agent '{name}'")
+    if interactive:
+        click.echo(f"Starting interactive session for agent '{name}'. Type 'exit' to quit.")
+        while True:
+            user_input = click.prompt("\nYou", type=str)
+            if user_input.strip().lower() in ("exit", "quit"):
+                break
+            run = agent.run(user_input)
+            click.echo(f"\n[Run {run.run_id}] completed with {len(run.events)} events")
+    else:
+        if not prompt:
+            click.echo("Please provide a prompt: sentinel-os agent run <name> --prompt '<your prompt>'")
+            sys.exit(1)
 
-    if prompt:
-        agent.remember("last_prompt", prompt)
-        click.echo(f"Remembered prompt: {prompt[:60]}...")
+        run = agent.run(prompt)
+        click.echo(f"Run {run.run_id} completed with {len(run.events)} events")
 
-    agent.end_run(run)
-    click.echo(f"Ended run {run.run_id} (status={run.status})")
+        # Print the last assistant response if any
+        for event in reversed(run.events):
+            if event.type == "assistant_response":
+                click.echo(f"\nAgent: {event.payload.get('content', '')}")
+                break
 
 
 @cli.group()
