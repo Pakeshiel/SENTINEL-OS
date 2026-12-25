@@ -54,12 +54,16 @@ class EventEnvelope(BaseModel):
         allow_mutation = False
 
     def to_event(self) -> Event:
-        return Event(
-            type=self.type,
-            payload=self.payload,
-            timestamp=self.timestamp,
-            schema_version=self.schema_version,
-        )
+        # Event.timestamp is str (not Optional), so only pass it when set;
+        # otherwise let Event's default factory generate a timestamp.
+        kwargs = {
+            "type": self.type,
+            "payload": self.payload,
+            "schema_version": self.schema_version,
+        }
+        if self.timestamp is not None:
+            kwargs["timestamp"] = self.timestamp
+        return Event(**kwargs)
 
     @classmethod
     def from_event(cls, event: Event) -> "EventEnvelope":

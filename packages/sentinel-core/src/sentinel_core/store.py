@@ -89,6 +89,13 @@ class LocalStore:
                 line = line.strip()
                 if line:
                     envelope = json.loads(line)
+                    # Reject envelopes missing schema_version before
+                    # reconstruction (EventEnvelope defaults missing to 1).
+                    if "schema_version" not in envelope:
+                        raise PersistedEventIntegrityError(
+                            stored_version=None,
+                            expected_version=SCHEMA_VERSION,
+                        )
                     # Reconstruct and validate per _row_to_envelope contract.
                     validated = EventEnvelope(**envelope)
                     validate_envelope(validated)
