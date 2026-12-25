@@ -22,7 +22,10 @@ from .cli import cli, main
 from .config import AgentConfig, Config, GovernanceConfig, SentinelOSConfig, ToolPermission
 from .governance import ActionRequest, Decision, DecisionRecord, GovernanceLayer
 from .models import AnthropicModel, LocalModel, ModelCallback, OpenAIModel, make_model
+from .orchestration import Mission, MessageBus, Orchestrator, Task, TaskStatus
+from .plugins import PluginContext, PluginManifest, PluginRegistry, SentinelPlugin
 from .store import LocalStore
+from .tui import Dashboard, run_dashboard
 from .tools import Tool, ToolRegistry, default_registry, default_tools
 
 
@@ -54,4 +57,15 @@ __all__ = [
     "default_tools",
     "cli",
     "main",
+    "Dashboard",
+    "run_dashboard",
+    "Mission",
+    "MessageBus",
+    "Orchestrator",
+    "Task",
+    "TaskStatus",
+    "PluginContext",
+    "PluginManifest",
+    "PluginRegistry",
+    "SentinelPlugin",
 ]

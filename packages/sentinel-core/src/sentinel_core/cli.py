@@ -7,6 +7,7 @@ Usage:
     sentinel-os store list
     sentinel-os store memory <key>
     sentinel-os governance decisions [--agent <name>]
+    sentinel-os dashboard tui
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from .config import Config, GovernanceConfig, ToolPermission
 from .governance import Decision, GovernanceLayer
 from .models import make_model
 from .store import LocalStore
+from .tui import run_dashboard
 from .tools import default_tools
 
 
@@ -223,6 +225,17 @@ def governance_decisions(agent: Optional[str]) -> None:
             f"  {d['timestamp']} | {d['agent_name']} | {d['action_type']} on '{d['target']}' "
             f"-> {d['decision']} (by {d['approved_by']})"
         )
+
+
+@cli.group()
+def dashboard() -> None:
+    """Launch dashboards."""
+
+
+@dashboard.command("tui")
+def dashboard_tui() -> None:
+    """Launch the curses-based TUI dashboard."""
+    run_dashboard()
 
 
 def main() -> None:
