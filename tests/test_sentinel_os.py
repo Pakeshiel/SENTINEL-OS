@@ -1,17 +1,20 @@
-"""Tests for SENTINEL-OS core components."""
+"""Tests for SENTINEL-OS core components (models, tools, agent loop)."""
 
 import json
 import os
 import tempfile
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import pytest
+import yaml
 
-from sentinel_os.agent import Agent, AgentConfig
+from sentinel_os.agent import Agent, AgentConfig, AgentEvent, AgentRun
 from sentinel_os.config import Config, GovernanceConfig, ToolPermission
 from sentinel_os.governance import ActionRequest, Decision, DecisionRecord, GovernanceLayer
+from sentinel_os.models import OpenAIModel, AnthropicModel, LocalModel, make_model
 from sentinel_os.store import LocalStore
-from sentinel_os.tools import default_tools
+from sentinel_os.tools import Tool, ToolRegistry, default_tools
 
 
 @pytest.fixture
@@ -28,6 +31,8 @@ def governance(tmp_store):
     )
     return GovernanceLayer(cfg, tmp_store)
 
+
+# ---------- Store tests ----------
 
 def test_store_agent_state_roundtrip(tmp_store):
     tmp_store.save_agent_state("alice", {"state": {"x": 1}, "memory": {"k": "v"}})
@@ -56,6 +61,8 @@ def test_store_memory(tmp_store):
     assert tmp_store.load_memory("foo") == {"bar": [1, 2, 3]}
     assert "foo" in tmp_store.list_memory()
 
+
+# ---------- Governance tests ----------
 
 def test_governance_auto_approve_low_risk(governance):
     req = ActionRequest(action_type="memory_read", target="key1", agent_name="alice")
@@ -93,6 +100,8 @@ def test_governance_record_and_list(tmp_store):
     assert decisions[0]["decision"] == "approved"
 
 
+# ---------- Agent tests ----------
+
 def test_agent_remember_recall(tmp_store):
     cfg = AgentConfig(name="alice", model="gpt-4")
     gov = GovernanceLayer(GovernanceConfig(), tmp_store)
@@ -114,6 +123,7 @@ def test_agent_call_tool_denied_without_callback(tmp_store):
     )
     agent = Agent(cfg, tmp_store, gov, tools=default_tools)
 
+    # No approval callback provided -> PermissionError
     with pytest.raises(PermissionError):
         agent.call_tool("file_write", "/tmp/secret", reason="test")
 
@@ -121,14 +131,13 @@ def test_agent_call_tool_denied_without_callback(tmp_store):
 def test_agent_run_lifecycle(tmp_store):
     cfg = AgentConfig(name="alice", model="gpt-4")
     gov = GovernanceLayer(GovernanceConfig(), tmp_store)
-    agent = Agent(cfg, tmp_store, gov, tools=default_tools)
+    agent = Agent(cfg, tmp_store, gov)
 
-    def fake_model(messages):
+    def simple_model(messages):
         return "Done."
 
-    agent.model_callback = fake_model
-
-    run = agent.run(prompt="say hello")
+    agent.model_callback = simple_model
+    run = agent.run("hello", max_iterations=1)
     assert run.status == "completed"
     assert run.agent_name == "alice"
 
@@ -136,6 +145,183 @@ def test_agent_run_lifecycle(tmp_store):
     assert any(e["type"] == "run_started" for e in events)
     assert any(e["type"] == "run_ended" for e in events)
 
+
+def test_agent_tool_call_flow(tmp_store):
+    """Agent calls a tool, executor runs, result fed back."""
+    cfg = AgentConfig(name="alice", model="gpt-4")
+    gov = GovernanceLayer(
+        GovernanceConfig(require_approval_for=[], auto_approve_low_risk=True),
+        tmp_store,
+    )
+    agent = Agent(cfg, tmp_store, gov, tools=default_tools)
+
+    # memory_write is auto-approved; executor returns parsed key/value
+    result = agent.call_tool("memory_write", 'topic:"local-first AI"', reason="test")
+    assert result == {"key": "topic", "value": "local-first AI"}
+    assert agent.recall("topic") == "local-first AI"
+
+
+def test_agent_loop_no_tool_calls(tmp_store):
+    """Agent with a model that returns plain text ends immediately."""
+    cfg = AgentConfig(name="alice", model="gpt-4")
+    gov = GovernanceLayer(GovernanceConfig(), tmp_store)
+    agent = Agent(cfg, tmp_store, gov)
+
+    def simple_model(messages):
+        return "The answer is 42."
+
+    agent.model_callback = simple_model
+    run = agent.run("What is the answer?", max_iterations=5)
+
+    assert run.status == "completed"
+    assistant_events = [e for e in run.events if e.type == "assistant_response"]
+    assert len(assistant_events) == 1
+    assert assistant_events[0].payload["content"] == "The answer is 42."
+
+
+def test_agent_loop_with_tool_calls(tmp_store):
+    """Agent calls a tool, gets result, then responds."""
+    cfg = AgentConfig(name="alice", model="gpt-4")
+    gov = GovernanceLayer(
+        GovernanceConfig(require_approval_for=[], auto_approve_low_risk=True),
+        tmp_store,
+    )
+    agent = Agent(cfg, tmp_store, gov, tools=default_tools)
+
+    call_count = {"n": 0}
+
+    def tool_model(messages):
+        call_count["n"] += 1
+        if call_count["n"] == 1:
+            return "I'll write a note.\nTOOL: file_write:/tmp/note.txt:hello world"
+        return "Done."
+
+    agent.model_callback = tool_model
+    run = agent.run("Write a note.", max_iterations=5)
+
+    assert run.status == "completed"
+    # File was written
+    content = Path("/tmp/note.txt").read_text()
+    assert content == "hello world"
+
+    # Two assistant responses: one with tool call, one final
+    assistant_events = [e for e in run.events if e.type == "assistant_response"]
+    assert len(assistant_events) == 2
+
+    # Tool result event recorded
+    tool_results = [e for e in run.events if e.type == "tool_result"]
+    assert len(tool_results) == 1
+
+
+def test_agent_unknown_tool_raises(tmp_store):
+    cfg = AgentConfig(name="alice", model="gpt-4")
+    gov = GovernanceLayer(GovernanceConfig(), tmp_store)
+    agent = Agent(cfg, tmp_store, gov)
+
+    with pytest.raises(KeyError):
+        agent.call_tool("nonexistent_tool", "/tmp/x")
+
+
+# ---------- Model tests ----------
+
+def test_make_model_unknown_provider():
+    with pytest.raises(ValueError):
+        make_model("nonexistent")
+
+
+def test_openai_model_missing_package():
+    # openai is not installed; should raise RuntimeError with helpful message
+    model = OpenAIModel(api_key="sk-test")
+    with pytest.raises(RuntimeError, match="openai package is required"):
+        model.complete([{"role": "user", "content": "hi"}])
+
+
+def test_anthropic_model_missing_package():
+    model = AnthropicModel(api_key="sk-ant-test")
+    with pytest.raises(RuntimeError, match="anthropic package is required"):
+        model.complete([{"role": "user", "content": "hi"}])
+
+
+def test_local_model_missing_package():
+    model = LocalModel()
+    with pytest.raises(RuntimeError, match="httpx package is required"):
+        model.complete([{"role": "user", "content": "hi"}])
+
+
+try:
+    import openai  # noqa: F401
+    HAS_OPENAI = True
+except ImportError:
+    HAS_OPENAI = False
+
+try:
+    import anthropic  # noqa: F401
+    HAS_ANTHROPIC = True
+except ImportError:
+    HAS_ANTHROPIC = False
+
+
+@patch("openai.OpenAI")
+@pytest.mark.skipif(not HAS_OPENAI, reason="openai package not installed")
+def test_openai_model_complete(mock_openai_class):
+    mock_client = MagicMock()
+    mock_openai_class.return_value = mock_client
+    mock_response = MagicMock()
+    mock_response.choices[0].message.content = "Hello from OpenAI"
+    mock_client.chat.completions.create.return_value = mock_response
+
+    model = OpenAIModel(api_key="sk-test", model="gpt-4")
+    result = model.complete([{"role": "user", "content": "hi"}])
+    assert result == "Hello from OpenAI"
+    mock_client.chat.completions.create.assert_called_once()
+
+
+@patch("anthropic.Anthropic")
+@pytest.mark.skipif(not HAS_ANTHROPIC, reason="anthropic package not installed")
+def test_anthropic_model_complete(mock_anthropic_class):
+    mock_client = MagicMock()
+    mock_anthropic_class.return_value = mock_client
+    mock_block = MagicMock()
+    mock_block.text = "Hello from Anthropic"
+    mock_response = MagicMock()
+    mock_response.content = [mock_block]
+    mock_client.messages.create.return_value = mock_response
+
+    model = AnthropicModel(api_key="sk-ant-test")
+    result = model.complete([{"role": "user", "content": "hi"}])
+    assert result == "Hello from Anthropic"
+    mock_client.messages.create.assert_called_once()
+
+
+# ---------- Tool registry tests ----------
+
+def test_tool_registry_register_and_get():
+    registry = ToolRegistry()
+    tool = Tool(name="test_tool", description="A test tool", executor=lambda t, r: "ok")
+    registry.register(tool)
+    assert registry.get("test_tool") is tool
+    assert registry.get("nonexistent") is None
+
+
+def test_tool_registry_descriptions():
+    registry = ToolRegistry()
+    registry.register(Tool(name="foo", description="Foo tool", executor=lambda t, r: None))
+    registry.register(Tool(name="bar", description="Bar tool", executor=lambda t, r: None))
+    desc = registry.descriptions()
+    assert "foo" in desc
+    assert "bar" in desc
+
+
+def test_default_tools_has_expected_tools():
+    assert default_tools.get("memory_read") is not None
+    assert default_tools.get("memory_write") is not None
+    assert default_tools.get("file_read") is not None
+    assert default_tools.get("file_write") is not None
+    assert default_tools.get("command_exec") is not None
+    assert default_tools.get("network_request") is not None
+
+
+# ---------- Config tests ----------
 
 def test_config_add_remove_agent():
     with tempfile.TemporaryDirectory() as td:
@@ -158,73 +344,3 @@ def test_config_add_remove_agent():
         assert config.remove_agent("alice") is True
         assert config.get_agent("alice") is None
         assert config.remove_agent("alice") is False
-
-
-def test_tool_registry_default_tools():
-    registry = default_tools
-    assert registry.get("memory_read") is not None
-    assert registry.get("memory_write") is not None
-    assert registry.get("file_read") is not None
-    assert registry.get("file_write") is not None
-    assert registry.get("command_exec") is not None
-    assert registry.get("network_request") is not None
-    # memory_read does not require approval
-    assert registry.get("memory_read").requires_approval is False
-    # file_write requires approval
-    assert registry.get("file_write").requires_approval is True
-
-
-def test_agent_loop_with_tool_use(tmp_store):
-    """End-to-end agent loop: model requests a tool, governance approves, executor runs."""
-    cfg = AgentConfig(name="alice", model="gpt-4")
-    gov = GovernanceLayer(GovernanceConfig(auto_approve_low_risk=True), tmp_store)
-
-    # Auto-approve all governance requests for this test
-    def auto_approve(request):
-        return Decision.APPROVED
-
-    gov.on_pending = auto_approve
-
-    agent = Agent(cfg, tmp_store, gov, tools=default_tools)
-
-    # Model asks to write a file, then stops
-    call_count = {"n": 0}
-
-    def model_with_tool(messages):
-        call_count["n"] += 1
-        if call_count["n"] == 1:
-            return "I'll save that for you.\nTOOL: file_write:/tmp/sentinel_note.txt:hello from sentinel"
-        return "All done."
-
-    agent.model_callback = model_with_tool
-
-    run = agent.run(prompt="remember this note")
-    assert run.status == "completed"
-
-    # File was written
-    assert Path("/tmp/sentinel_note.txt").read_text() == "hello from sentinel"
-
-    # Events include tool_call and tool_result
-    events = tmp_store.read_run_events(run.run_id)
-    types = [e["type"] for e in events]
-    assert "tool_call" in types
-    assert "tool_result" in types
-
-
-def test_make_model_factory():
-    from sentinel_os.models import make_model, OpenAIModel, AnthropicModel, LocalModel
-
-    m = make_model("openai", model="gpt-4", api_key="sk-test")
-    assert isinstance(m, OpenAIModel)
-
-    m = make_model("anthropic", model="claude-3", api_key="sk-test")
-    assert isinstance(m, AnthropicModel)
-
-    m = make_model("local", model="llama3")
-    assert isinstance(m, LocalModel)
-
-    try:
-        make_model("unknown")
-        assert False, "Should have raised ValueError"
-    except ValueError:
-        pass

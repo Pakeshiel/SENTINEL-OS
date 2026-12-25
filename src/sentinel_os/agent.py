@@ -24,7 +24,7 @@ from typing import Any, Callable, Dict, List, Optional
 from .config import AgentConfig, Config
 from .governance import ActionRequest, Decision, DecisionRecord, GovernanceLayer
 from .store import LocalStore
-from .tools import Tool, ToolRegistry
+from .tools import Tool, ToolRegistry, default_tools
 
 
 @dataclass
@@ -80,6 +80,10 @@ class Agent:
         self.governance = governance
         self.model_callback = model_callback  # calls the LLM; returns text
         self.tools = tools if tools is not None else ToolRegistry()
+        # Register built-in tools by default so call_tool works out of the box
+        if not self.tools.list():
+            for name, tool in default_tools.list().items():
+                self.tools.register(tool)
         self.state: Dict[str, Any] = {}
         self.memory: Dict[str, Any] = {}
         self._load_state()
@@ -179,7 +183,11 @@ class Agent:
         self.governance.record_decision(record)
 
         if executor is not None:
-            return executor(target, reason)
+            result = executor(target, reason)
+            # Auto-persist memory_write results to agent memory
+            if tool_name == "memory_write" and isinstance(result, dict):
+                self.remember(result["key"], result["value"])
+            return result
         return None
 
     # ------------------------------------------------------------------
@@ -219,6 +227,7 @@ class Agent:
         self.store.append_run_event(
             run.run_id, {"type": "run_started", "agent": self.config.name, "prompt": prompt}
         )
+        run.add_event("run_started", {"agent": self.config.name, "prompt": prompt})
 
         # Build system prompt with tool descriptions
         tool_desc = self.tools.descriptions()
@@ -247,16 +256,19 @@ class Agent:
             response = self.model_callback(messages)
             final_response = response
 
+            # Record the assistant's response (whether it contains tool calls or not)
+            self.store.append_run_event(
+                run.run_id,
+                {"type": "assistant_response", "content": response, "iteration": iteration},
+            )
+            run.add_event("assistant_response", {"content": response, "iteration": iteration})
+            messages.append({"role": "assistant", "content": response})
+
             # Parse TOOL: calls from the response
             tool_calls = self._parse_tool_calls(response)
 
             if not tool_calls:
                 # No more tool calls; agent is done
-                messages.append({"role": "assistant", "content": response})
-                self.store.append_run_event(
-                    run.run_id,
-                    {"type": "assistant_response", "content": response},
-                )
                 break
 
             # Execute each tool call
@@ -270,17 +282,15 @@ class Agent:
                         "iteration": iteration,
                     },
                 )
+                run.add_event("tool_call", {"tool": tool_name, "target": target, "iteration": iteration})
 
                 try:
                     # Build reason from context
                     reason = f"Iteration {iteration}: agent requested {tool_name} on {target}"
                     result = self.call_tool(tool_name, target, reason=reason)
 
-                    # Special handling for memory tools
-                    if tool_name == "memory_write" and isinstance(result, dict):
-                        self.remember(result["key"], result["value"])
-                        result_str = f"Remembered {result['key']}={result['value']}"
-                    elif tool_name == "memory_read":
+                    # Format result for the model
+                    if tool_name == "memory_read":
                         value = self.recall(target)
                         result_str = f"{target}={value}"
                     else:
@@ -295,6 +305,7 @@ class Agent:
                             "result": result_str,
                         },
                     )
+                    run.add_event("tool_result", {"tool": tool_name, "target": target, "result": result_str})
                     messages.append(
                         {
                             "role": "assistant",
