@@ -503,3 +503,197 @@ def test_all_core_symbols_present():
 
     for sym in sentinel_core.__all__:
         assert hasattr(sentinel_core, sym), f"Missing symbol: {sym}"
+
+
+# ---------- Orchestration tests ----------
+
+import json as _json  # noqa: E402
+
+
+def _make_placeholder_agent(name, store, gov, response_text):
+    from sentinel_core import Agent, AgentConfig, default_tools
+    from sentinel_core.governance import Decision
+
+    cfg = AgentConfig(name=name, system_prompt=f"You are {name}.", max_iterations=2)
+    gov.on_pending = lambda req: Decision.APPROVED
+
+    def model(messages):
+        return response_text
+
+    return Agent(cfg, store, gov, model_callback=model, tools=default_tools)
+
+
+def test_orchestration_run_mission(tmp_store):
+    from sentinel_core import GovernanceConfig, GovernanceLayer
+    from sentinel_core.orchestration import Mission, Orchestrator, TaskStatus
+
+    gov = GovernanceLayer(GovernanceConfig(), tmp_store)
+    agents = {
+        "researcher": _make_placeholder_agent(
+            "researcher", tmp_store, gov, "Research findings complete."
+        ),
+        "writer": _make_placeholder_agent("writer", tmp_store, gov, "Report written."),
+    }
+
+    mission = Mission(
+        name="Test mission",
+        description="A test mission",
+    )
+    # Build tasks properly
+    mission.tasks = []
+    from sentinel_core.orchestration import Task
+
+    mission.tasks.append(
+        Task(mission_id=mission.id, agent_name="researcher", prompt="Research")
+    )
+    mission.tasks.append(
+        Task(mission_id=mission.id, agent_name="writer", prompt="Write report")
+    )
+
+    orch = Orchestrator(store=tmp_store, governance=gov, agents=agents)
+    result = orch.run_mission(mission)
+
+    assert result.status == TaskStatus.COMPLETED
+    assert all(t.status == TaskStatus.COMPLETED for t in result.tasks)
+    assert result.tasks[0].result == "Research findings complete."
+    assert result.tasks[1].result == "Report written."
+
+
+def test_orchestration_mission_persistence(tmp_store):
+    from sentinel_core import GovernanceConfig, GovernanceLayer
+    from sentinel_core.orchestration import Mission, Orchestrator, Task, TaskStatus
+
+    gov = GovernanceLayer(GovernanceConfig(), tmp_store)
+    agents = {
+        "researcher": _make_placeholder_agent("researcher", tmp_store, gov, "done"),
+    }
+
+    mission = Mission(name="Persist test", tasks=[
+        Task(mission_id="x", agent_name="researcher", prompt="p")
+    ])
+    mission.tasks[0].mission_id = mission.id
+
+    orch = Orchestrator(store=tmp_store, governance=gov, agents=agents)
+    orch.save_mission(mission)
+
+    loaded = orch.load_mission(mission.id)
+    assert loaded is not None
+    assert loaded.name == "Persist test"
+    assert len(loaded.tasks) == 1
+
+    missions = orch.list_missions()
+    assert len(missions) == 1
+
+
+def test_orchestration_message_bus(tmp_store):
+    from sentinel_core.orchestration import MessageBus
+
+    bus = MessageBus(tmp_store)
+    bus.post("alice", None, "broadcast", {"msg": "hello all"})
+    bus.post("alice", "bob", "direct", {"msg": "hi bob"})
+
+    assert len(bus.inbox("bob")) == 2  # broadcast + direct
+    assert len(bus.inbox("carol")) == 1  # broadcast only
+    assert len(bus.all_messages()) == 2
+
+
+# ---------- Plugin system tests ----------
+
+def test_plugin_registry_discover_and_load(tmp_store):
+    import tempfile
+    from pathlib import Path
+
+    from sentinel_core import Config, PluginManifest, PluginRegistry, SentinelPlugin
+    from sentinel_core.tools import Tool
+
+    with tempfile.TemporaryDirectory() as td:
+        plugin_dir = Path(td) / "plugins"
+        plugin_dir.mkdir()
+        plugin_pkg = plugin_dir / "test-plugin"
+        plugin_pkg.mkdir()
+
+        manifest = {
+            "name": "test-plugin",
+            "version": "0.1.0",
+            "entry": "test_plugin",
+            "description": "Test plugin",
+            "enabled": True,
+        }
+        (plugin_pkg / "manifest.json").write_text(_json.dumps(manifest))
+
+        plugin_code = '''
+from sentinel_core.plugins import SentinelPlugin
+from sentinel_core.tools import Tool
+
+class TestPlugin(SentinelPlugin):
+    def on_load(self):
+        self.context.log("test-plugin loaded")
+
+    def register_tools(self):
+        def exec_(target, reason):
+            return f"plugin result for {target}"
+        return [Tool("plugin_tool", "A plugin tool", exec_, requires_approval=False)]
+
+    def handle_event(self, event_type, payload):
+        self.context.log(f"event: {event_type}")
+'''
+        (plugin_pkg / "test_plugin.py").write_text(plugin_code)
+
+        config = Config()
+        config._config.data_dir = Path(td)
+        config._config.store_dir = Path(td) / "store"
+        config._config.agents_dir = Path(td) / "agents"
+        config._config.logs_dir = Path(td) / "logs"
+        for d in (
+            config._config.data_dir,
+            config._config.store_dir,
+            config._config.agents_dir,
+            config._config.logs_dir,
+        ):
+            d.mkdir(parents=True, exist_ok=True)
+
+        registry = PluginRegistry(
+            store=tmp_store, config=config, plugin_dir=plugin_dir
+        )
+
+        manifests = registry.list_manifests()
+        assert len(manifests) == 1
+        assert manifests[0].name == "test-plugin"
+
+        assert registry.load_plugin("test-plugin") is True
+        assert "test-plugin" in registry.list_loaded()
+
+        tools = registry.get_tools()
+        tool_names = [t.name for t in tools]
+        assert "plugin_tool" in tool_names
+
+        registry.dispatch_event("tool_call", {"tool": "plugin_tool"})
+        registry.unload_plugin("test-plugin")
+        assert "test-plugin" not in registry.list_loaded()
+
+
+# ---------- Model error handling / streaming tests ----------
+
+def test_model_error_and_retry():
+    from sentinel_core.models import ModelError, retry_on_error
+
+    calls = {"n": 0}
+
+    @retry_on_error(max_retries=3, delay=0.01)
+    def flaky():
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise ModelError("retry me")
+        return "ok"
+
+    assert flaky() == "ok"
+    assert calls["n"] == 3
+
+
+def test_model_callback_stream_fallback():
+    from sentinel_core.models import ModelCallback
+
+    cb = ModelCallback()
+    cb.complete = lambda messages: "complete response"
+    chunks = list(cb.stream_complete([{"role": "user", "content": "hi"}]))
+    assert chunks == ["complete response"]
